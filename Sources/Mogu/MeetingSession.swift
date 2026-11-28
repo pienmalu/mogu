@@ -226,6 +226,7 @@ final class MeetingAudio: @unchecked Sendable {
         if #available(macOS 14.2, *) {
             let system = SystemAudioCapture()
             system.onAudio = { [weak self] pcm, level in self?.fromSystem(pcm, level) }
+            system.onFailure = { [weak self] message in self?.onFailure?(message) }
             do {
                 try system.start()
                 self.system = system

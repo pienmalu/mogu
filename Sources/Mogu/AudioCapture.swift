@@ -114,6 +114,12 @@ final class MicCapture: AudioSource {
 @available(macOS 14.2, *)
 final class SystemAudioCapture: AudioSource {
     var onAudio: ((Data, Float) -> Void)?
+    /// 出力先を変えた後に、何度か試しても取り直せなかったとき（メインスレッドから呼ばれる）。
+    var onFailure: ((String) -> Void)?
+    /// 出力先を変えた直後は tap を作れないことがあるので、この間隔（秒）を空けて試し直す。
+    static let retryDelays: [TimeInterval] = [0.3, 1, 2]
+    /// 取り直しの回。出力先がまた変わったか、止めたら増やし、前の回の試し直しをやめる。
+    private var attempt = 0
 
     private let queue = DispatchQueue(label: "mogu.system-audio")
     private var tapID = AudioObjectID(kAudioObjectUnknown)
@@ -131,15 +137,35 @@ final class SystemAudioCapture: AudioSource {
         try createTap()
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self else { return }
-            self.teardownTap()
-            do { try self.createTap() } catch { NSLog("Mac の音を取り直せませんでした: \(error.localizedDescription)") }
+            self.attempt += 1
+            self.recreate(attempt: self.attempt, tries: 0)
         }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &Self.outputAddress, .main, listener) == noErr {
             outputListener = listener
         }
     }
 
+    /// 出力先が変わったので、tap を作り直す（メインスレッドで呼ぶ）。失敗したら、間を空けて試し直す。
+    private func recreate(attempt: Int, tries: Int) {
+        guard attempt == self.attempt else { return }  // 出力先がまた変わったか、止めた
+        teardownTap()
+        do {
+            try createTap()
+            if tries > 0 { NSLog("Mac の音を、%d 回目で取り直しました", tries + 1) }
+        } catch {
+            guard tries < Self.retryDelays.count else {
+                NSLog("Mac の音を取り直せませんでした: \(error.localizedDescription)")
+                onFailure?("出力先を変えた後に、Mac の音を取り直せませんでした（\(error.localizedDescription)）")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelays[tries]) { [weak self] in
+                self?.recreate(attempt: attempt, tries: tries + 1)
+            }
+        }
+    }
+
     func stop() {
+        attempt += 1
         if let outputListener {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &Self.outputAddress, .main, outputListener)
         }

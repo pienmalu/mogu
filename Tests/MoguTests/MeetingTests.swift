@@ -144,3 +144,58 @@ final class MeetingTests: XCTestCase {
         XCTAssertNil(journal.leftover())
     }
 }
+
+/// 録音の途中で speech.cpp が止まったら、1回だけ起動し直す。2回目は知らせて止める。
+/// speech.cpp の代わりに、1行返して終わるだけの小さな sh を使う（一時フォルダの中だけで動かす）。
+final class TranscriberRestartTests: XCTestCase {
+    final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [TranscriberEvent] = []
+        var all: [TranscriberEvent] { lock.withLock { list } }
+        func add(_ event: TranscriberEvent) { lock.withLock { list.append(event) } }
+    }
+
+    func testRestartsOnceWhenSpeechStops() async throws {
+        let tmp = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+        let home = tmp.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("vendor"), withIntermediateDirectories: true)
+        let speech = home.appendingPathComponent("vendor/speech")
+        // 1行（話し始め）を返して、すぐに終わる。何回動いたかを runs に残す
+        try """
+        #!/bin/sh
+        echo x >> "\(home.path)/runs"
+        echo '{"type":"input_audio_buffer.speech_started","audio_start_ms":100,"item_id":"a"}'
+        exit 3
+        """.write(to: speech, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: speech.path)
+
+        let transcriber = Transcriber(files: SpeechFiles(home: home))
+        let events = Events()
+        transcriber.onEvent = { events.add($0) }
+        transcriber.start()
+        let limit = Date().addingTimeInterval(10)
+        while events.all.filter({ if case .failed = $0 { true } else { false } }).count < 2, Date() < limit {
+            transcriber.append(Data(count: 3200))  // 0.1 秒ぶんの無音
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await transcriber.finish(timeout: 2)
+
+        let failures = events.all.compactMap { if case let .failed(message) = $0 { message } else { nil } }
+        XCTAssertEqual(failures.count, 2, "\(events.all)")
+        XCTAssertTrue(failures[0].contains("起動し直しました"), failures[0])
+        XCTAssertTrue(failures[1].hasPrefix("speech.cpp が止まりました"), failures[1])
+        XCTAssertEqual(try String(contentsOf: home.appendingPathComponent("runs"), encoding: .utf8), "x\nx\n")  // 起動し直すのは1回だけ
+        // 起動し直した後の発言は、前の id と混ざらない
+        let ids = events.all.compactMap { if case let .started(id, _) = $0 { id } else { nil } }
+        XCTAssertEqual(ids, ["a", "1-a"])
+    }
+
+    /// 起動し直した speech.cpp の時刻は、それまでに流した音の長さだけ後ろにずらす。
+    func testShiftsTheRestartedEvents() {
+        XCTAssertEqual(Transcriber.shift(.started(id: "a", ms: 100), by: 0, generation: 0), .started(id: "a", ms: 100))
+        XCTAssertEqual(Transcriber.shift(.started(id: "a", ms: 100), by: 5000, generation: 1), .started(id: "1-a", ms: 5100))
+        XCTAssertEqual(Transcriber.shift(.completed(id: "a", text: "はい"), by: 5000, generation: 1), .completed(id: "1-a", text: "はい"))
+        XCTAssertEqual(Transcriber.bytesPerMs, 32)
+    }
+}

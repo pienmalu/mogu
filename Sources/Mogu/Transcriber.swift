@@ -41,8 +41,14 @@ final class Transcriber: @unchecked Sendable {
     private var process: Process?
     private var input: FileHandle?
     private var finishing = false
-    /// 結果を最後まで読み終えたら合図する。
-    private let drained = DispatchSemaphore(value: 0)
+    /// いま動いている speech.cpp の結果を最後まで読み終えたら合図する（起動し直すたびに作り直す）。
+    private var drained = DispatchSemaphore(value: 0)
+    /// 録音の途中で speech.cpp が止まったときに、起動し直した回数。
+    private var restarts = 0
+    /// 起動し直すのは、この回数まで（それでも止まるなら、知らせて止める）。
+    static let restartLimit = 1
+    /// speech.cpp に書けた音の量。起動し直したら、ここからの時刻として数え直す（話し始めの時刻がずれないように）。
+    private var writtenBytes = 0
 
     /// 動いている様子（うまく文字にならないときに、どこで止まっているかを見分けるため）。
     struct Stats: Equatable {
@@ -78,10 +84,17 @@ final class Transcriber: @unchecked Sendable {
     }
 
     func start() {
+        writer.sync { launch(offsetMs: 0, generation: 0) }
+    }
+
+    /// speech.cpp を動かす（writer の上で呼ぶ）。offsetMs は、これより前に流した音の長さ。
+    /// generation は、起動し直した回数。発言の id に付けて、前の speech.cpp の id と混ざらないようにする。
+    private func launch(offsetMs: Int, generation: Int) {
         let process = Process()
         let input = Pipe()
         let output = Pipe()
         let errors = Pipe()
+        let drained = DispatchSemaphore(value: 0)
         process.executableURL = files.speech
         process.arguments = Self.arguments(files: files)
         process.standardInput = input
@@ -89,28 +102,58 @@ final class Transcriber: @unchecked Sendable {
         process.standardError = errors
         process.terminationHandler = { [weak self] finished in
             guard let self else { return }
-            let unexpected = self.writer.sync { !self.finishing && self.process === finished }
-            if unexpected { self.onEvent?(.failed("speech.cpp が止まりました（終了コード \(finished.terminationStatus)）")) }
+            self.writer.async { self.stopped(finished) }
         }
         // 結果とログは読み続ける（読まずにいるとパイプが詰まり、speech が止まるため）。
         Self.readLines(output.fileHandleForReading, onLine: { [weak self] line in
-            guard let self, let event = Self.parse(line) else { return }
+            guard let self, let event = Self.parse(line).map({ Self.shift($0, by: offsetMs, generation: generation) }) else { return }
             self.statsLock.withLock { self.stats.events += 1 }
             self.onEvent?(event)
-        }, onEnd: { [weak self] in self?.drained.signal() })
+        }, onEnd: { drained.signal() })
         Self.readLines(errors.fileHandleForReading, onLine: { line in
             if line.hasPrefix("speech:") { NSLog("%@", line) }
         }, onEnd: {})
+        self.drained = drained
         do {
             try process.run()
         } catch {
             drained.signal()
+            self.process = nil
+            self.input = nil
             onEvent?(.failed("speech.cpp を起動できません（\(error.localizedDescription)）"))
             return
         }
-        writer.sync {
-            self.process = process
-            self.input = input.fileHandleForWriting
+        self.process = process
+        self.input = input.fileHandleForWriting
+    }
+
+    /// speech.cpp が終わった（writer の上で呼ぶ）。録音の途中なら、1回だけ起動し直す。
+    private func stopped(_ finished: Process) {
+        guard !finishing, process === finished else { return }
+        let status = finished.terminationStatus
+        guard restarts < Self.restartLimit else {
+            input = nil
+            onEvent?(.failed("speech.cpp が止まりました（終了コード \(status)）"))
+            return
+        }
+        restarts += 1
+        // 止まってから起動し直すまでの音は、書けずに捨てる（append が数える）
+        onEvent?(.failed("speech.cpp が止まったので、起動し直しました（終了コード \(status)）"))
+        launch(offsetMs: writtenBytes / Self.bytesPerMs, generation: restarts)
+    }
+
+    /// 16 kHz・16 bit・モノラルの、1 ミリ秒あたりのバイト数。
+    static let bytesPerMs = Resampler.sampleRate * 2 / 1000
+
+    /// 起動し直した speech.cpp の知らせを、録音の始めからの時刻と、前と混ざらない id にする。
+    static func shift(_ event: TranscriberEvent, by offsetMs: Int, generation: Int) -> TranscriberEvent {
+        guard generation > 0 || offsetMs > 0 else { return event }
+        let prefix = generation > 0 ? "\(generation)-" : ""
+        switch event {
+        case let .started(id, ms): return .started(id: prefix + id, ms: ms + offsetMs)
+        case let .delta(id, text): return .delta(id: prefix + id, text: text)
+        case let .completed(id, text): return .completed(id: prefix + id, text: text)
+        case .failed: return event
         }
     }
 
@@ -126,8 +169,9 @@ final class Transcriber: @unchecked Sendable {
             }
             do {
                 try input.write(contentsOf: pcm)
+                writtenBytes += pcm.count
             } catch {
-                self.input = nil  // speech が先に終わった。terminationHandler が知らせる
+                self.input = nil  // speech が先に終わった。terminationHandler が起動し直すか、知らせる
             }
         }
     }
@@ -140,7 +184,8 @@ final class Transcriber: @unchecked Sendable {
                 try? input?.close()  // 入力の終わりを知らせると、speech は残りを書いて終わる
                 input = nil
                 let process = process
-                DispatchQueue.global().async { [self] in
+                let drained = drained
+                DispatchQueue.global().async {
                     if process != nil, drained.wait(timeout: .now() + timeout) == .timedOut {
                         process?.terminate()
                     }
