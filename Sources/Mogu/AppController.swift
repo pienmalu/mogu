@@ -14,6 +14,7 @@ final class AppController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKey: GlobalHotKey?
     private var meetingHotKey: GlobalHotKey?
+    private var overlayHotKey: GlobalHotKey?
     private(set) var meeting: MeetingController!
     private var quickOpen: QuickOpen!
     private(set) var server: LLMServer!
@@ -74,6 +75,7 @@ final class AppController: NSObject, NSMenuDelegate {
         setUpStatusItem()
         hotKey = GlobalHotKey(GlobalHotKey.newNote) { [weak self] in self?.hotKeyPressed() }
         meetingHotKey = GlobalHotKey(GlobalHotKey.meeting) { [weak self] in self?.toggleMeeting() }
+        overlayHotKey = GlobalHotKey(GlobalHotKey.overlay) { [weak self] in self?.overlayHotKeyPressed() }
         // 録っている間は、メニューバーのアイコンを赤い丸にする（窓を隠していても、録っているとわかるように）
         meeting.session.$phase
             .map { $0 == .recording }
@@ -94,8 +96,9 @@ final class AppController: NSObject, NSMenuDelegate {
     // MARK: - 操作
 
     /// ホットキー：前に出ていれば隠す。隠れていれば新しいメモで出す（書きかけが空ならそれを使う）。
+    /// 透かして手前に出ているときは、ほかのアプリを使っていても見えているので、Mogu に切り替えずに隠す。
     private func hotKeyPressed() {
-        if mainWindow.isFrontmost {
+        if mainWindow.isFrontmost || mainWindow.isFloatingInView {
             mainWindow.hide()
         } else {
             if !editor.isBlankNew { newNote() }
@@ -123,10 +126,10 @@ final class AppController: NSObject, NSMenuDelegate {
         quickOpen.toggle(notes: store.notes, over: mainWindow.window)
     }
 
-    /// ノートを開いて、窓を出す。
-    func open(_ url: URL) {
+    /// ノートを開いて、窓を出す。showingWindow が false なら、開くだけで窓は前に出さない。
+    func open(_ url: URL, showingWindow: Bool = true) {
         store.selection = url
-        mainWindow.show()
+        if showingWindow { mainWindow.show() }
     }
 
     /// 探した言葉を題にして、新しいメモを作る。
@@ -172,6 +175,13 @@ final class AppController: NSObject, NSMenuDelegate {
     /// 録っていなければ新しいノートで始め、録っていれば終える。
     @objc func toggleMeeting() {
         meeting.toggle()
+    }
+
+    /// 議事録を始める。showingWindow が false なら、窓を前に出さずに、今のアプリを使ったまま録り始める。
+    /// 前の会議の要約を書いている途中なら、要約をやめて始める（⌘R はやめずに断る）。
+    func startMeeting(showingWindow: Bool) {
+        guard !isRecording else { return }
+        meeting.startNow(showingWindow: showingWindow)
     }
 
     var isRecording: Bool { meeting?.session.isRecording ?? false }
@@ -239,6 +249,21 @@ final class AppController: NSObject, NSMenuDelegate {
         overlayItem?.state = on ? .on : .off
     }
 
+    /// ⌃⌘O はどのアプリからでも効く。今のアプリから離れずに、透かした窓を出す・しまう。
+    /// Mogu を使っている最中に押したときは、メニューの「透かして手前に出す」と同じ。
+    private func overlayHotKeyPressed() {
+        if NSApp.isActive && mainWindow.window.isVisible {
+            toggleOverlay()
+        } else if mainWindow.isFloatingInView {
+            toggleOverlay()
+            mainWindow.window.orderOut(nil)
+            editor.save()
+        } else {
+            if !mainWindow.isOverlay { toggleOverlay() }
+            mainWindow.showWithoutActivating()
+        }
+    }
+
     @objc func quit() {
         NSApp.terminate(nil)
     }
@@ -280,7 +305,7 @@ final class AppController: NSObject, NSMenuDelegate {
             statusItem.menu = buildStatusMenu()
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
-        } else if mainWindow.isFrontmost {
+        } else if mainWindow.isFrontmost || mainWindow.isFloatingInView {
             mainWindow.hide()
         } else {
             mainWindow.show()

@@ -12,6 +12,7 @@ final class GlobalHotKey {
     /// キーを変えるときはここだけ直す。
     static let newNote = Key(code: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | optionKey | cmdKey), label: "⌃⌥⌘T")
     static let meeting = Key(code: UInt32(kVK_ANSI_R), modifiers: UInt32(controlKey | optionKey | cmdKey), label: "⌃⌥⌘R")
+    static let overlay = Key(code: UInt32(kVK_ANSI_O), modifiers: UInt32(controlKey | cmdKey), label: "⌃⌘O")
 
     /// 登録したキーごとの動き。押されたキーの番号で振り分ける。
     private static var actions: [UInt32: () -> Void] = [:]

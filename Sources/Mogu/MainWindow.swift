@@ -100,6 +100,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     var isFrontmost: Bool { window.isVisible && window.isKeyWindow && NSApp.isActive }
+    /// 透かして手前に出ていて、ほかのアプリを使っていても見えている。
+    var isFloatingInView: Bool { isOverlay && window.isVisible }
 
     func show(focusEditor: Bool = true) {
         NSApp.activate(ignoringOtherApps: true)
@@ -107,10 +109,18 @@ final class MainWindow: NSObject, NSWindowDelegate {
         if focusEditor { window.makeFirstResponder(editor.textView) }
     }
 
+    /// 窓を見えるようにするだけで、Mogu には切り替えない（キー入力は今のアプリのまま）。
+    func showWithoutActivating() {
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        window.orderFrontRegardless()
+    }
+
     func hide() {
         editor.save()
         window.orderOut(nil)
-        NSApp.hide(nil)  // 直前のアプリに戻す
+        // Mogu を使っていたときだけ、直前のアプリに戻す。ほかのアプリを使っているときにアプリごと隠すと、
+        // 拡張ビルドが出している窓（会議中の板など）まで消える
+        if NSApp.isActive { NSApp.hide(nil) }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

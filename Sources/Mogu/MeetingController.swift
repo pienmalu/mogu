@@ -32,7 +32,8 @@ final class MeetingController {
 
     // MARK: - 始める
 
-    func start() {
+    /// showingWindow が false なら、窓を前に出さない（ほかのアプリを使ったまま始めるとき）。
+    func start(showingWindow: Bool = true) {
         if session.phase == .ready { insertSummary() }  // 前の会議の要約が待っていれば、先に入れる
         guard !session.isBusy else {
             NSSound.beep()
@@ -48,11 +49,24 @@ final class MeetingController {
                       settings: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
                 return
             }
-            begin()
+            begin(showingWindow: showingWindow)
         }
     }
 
-    private func begin() {
+    /// 前の会議の後始末を待たずに始める（面接が続くときに、拡張ビルドから使う）。
+    /// 文字起こしを入れ終えるまでは待つ。要約を書いている途中なら、要約はやめる（文字起こしはノートに入っている）。
+    func startNow(showingWindow: Bool) {
+        Task {
+            while session.phase == .finishing { try? await Task.sleep(for: .milliseconds(100)) }
+            if case .summarizing = session.phase {
+                NSLog("議事録: 次の会議を始めるので、前の会議の要約をやめました")
+                cancelSummary()
+            }
+            start(showingWindow: showingWindow)
+        }
+    }
+
+    private func begin(showingWindow: Bool) {
         guard !session.isBusy else { return }
         // 新しいノートを作り、見出しを入れてすぐ保存する（議事録の入れ先を決めるため）
         editor.newNote()
@@ -71,7 +85,7 @@ final class MeetingController {
             alert("議事録を始められません", error.localizedDescription)
             return
         }
-        showWindow()
+        if showingWindow { showWindow() }
     }
 
     static func title(_ date: Date = Date()) -> String {
@@ -151,7 +165,7 @@ final class MeetingController {
         editor.save()
         session.pendingSummary = nil
         session.notify("議事録ができました")
-        showWindow()
+        // 窓は前に出さない（終えた後に別の作業をしていても、フォーカスを奪わないように）
     }
 
     /// 議事録のノートを開く。ゴミ箱に入れられていたら、新しいノートを作る。
