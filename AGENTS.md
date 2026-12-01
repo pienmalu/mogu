@@ -12,7 +12,7 @@ Dock とメニューバーから開ける個人用のメモアプリである（
 - llama.cpp のバージョン（`setup.sh` の `LLAMA_TAG`）を更新するときは、`./tools/try-rewrite.sh` で E2B と E4B の両方の推敲を確認してから変更する。speech.cpp のバージョン（`SPEECH_VERSION`）は `./tools/try-meeting.sh` で確認してから変更する
 - macOS 14.2 以降の API（システム音声の取得）は `#available` で分岐し、macOS 14.0 でもマイク音声のみで動作するようにする
 - アイコンの元データは `Resources/AppIcon.svg`（16・32pt 用は `AppIcon-small.svg`）であり、`./tools/render-app-icon.sh` で PNG と icns を生成する。Poko と Mogu のアイコンは同じ飴のもち（墨色の背景、左上からの光、共通の輪郭と質感）をベースとし、姿勢・表情・色だけを変える（Poko は青色で浮いており、目を開けて口を丸くし、頭上に粒がある。Mogu は杏色で座っており、目を細めてもぐもぐ噛んでいる）。デザインを変更するときは 2 つをそろえ、無断で差し替えない
-- `AppController` の `mainWindow`・`meeting`・`server`・`editor`・`open(_:showingWindow:)`・`startMeeting(showingWindow:)`・`toggleOverlay`、`MainWindow` の `isOverlay`・`showWithoutActivating()`、`MeetingSession` の `onUtterance`・`onDiagnostic`・`caption` は、このアプリに機能を追加した拡張ビルド（`App.swift` を別のエントリーポイントに差し替え、ソースコードを一緒にコンパイルする構成）から参照できるように公開している。Mogu 単体で使っていなくても、アクセス制限を強めたり名前を変更したりしない
+- `AppController` の `mainWindow`・`meeting`・`server`・`editor`・`open(_:showingWindow:)`・`startMeeting(showingWindow:)`・`toggleOverlay`、`MainWindow` の `isOverlay`・`showWithoutActivating()`、`MeetingSession` の `onUtterance`・`onSpeech`・`onDiagnostic`・`caption` は、このアプリに機能を追加した拡張ビルド（`App.swift` を別のエントリーポイントに差し替え、ソースコードを一緒にコンパイルする構成）から参照できるように公開している。Mogu 単体で使っていなくても、アクセス制限を強めたり名前を変更したりしない
 - コメントとメッセージは日本語で書き、利用者が後から自分で手を加えられる単純な構成を維持する
 - Claude Code のサンドボックス環境では Metal、`iconutil`、Chrome が動作せず、`.atomic` オプション付きの書き込みも拒否される。テスト、推敲、文字起こし、UI の描画確認、アイコン生成はサンドボックス外で実行する
 - `main` ブランチは上流（inseven/thoughts）のまま保ち、作業は `personal` ブランチで行う
